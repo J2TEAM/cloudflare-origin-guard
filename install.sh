@@ -1,0 +1,179 @@
+#!/bin/bash
+#
+# Installation script for Cloudflare IP Whitelist
+# Sets up the firewall script and cron job for automatic updates
+#
+# Usage: sudo ./install.sh
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_PATH="/usr/local/bin/cf-firewall.sh"
+CRON_SCHEDULE="0 3 * * 0"  # Every Sunday at 3:00 AM
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+log() { echo -e "$1"; }
+log_success() { log "${GREEN}[OK]${NC} $1"; }
+log_error() { log "${RED}[ERROR]${NC} $1"; }
+log_warning() { log "${YELLOW}[WARNING]${NC} $1"; }
+
+check_root() {
+    if [[ $EUID -ne 0 ]]; then
+        log_error "This script must be run as root"
+        log "Usage: sudo $0"
+        exit 1
+    fi
+}
+
+detect_package_manager() {
+    if command -v apt &> /dev/null; then
+        echo "apt"
+    elif command -v yum &> /dev/null; then
+        echo "yum"
+    elif command -v dnf &> /dev/null; then
+        echo "dnf"
+    else
+        echo "unknown"
+    fi
+}
+
+install_dependencies() {
+    local pkg_manager
+    pkg_manager=$(detect_package_manager)
+
+    local missing=()
+    for cmd in curl jq; do
+        if ! command -v "$cmd" &> /dev/null; then
+            missing+=("$cmd")
+        fi
+    done
+
+    if ! command -v ufw &> /dev/null; then
+        missing+=("ufw")
+    fi
+
+    if [[ ${#missing[@]} -eq 0 ]]; then
+        log_success "All dependencies are installed"
+        return
+    fi
+
+    log "Installing missing dependencies: ${missing[*]}"
+
+    case "$pkg_manager" in
+        apt)
+            apt update -qq
+            apt install -y "${missing[@]}"
+            ;;
+        yum)
+            yum install -y "${missing[@]}"
+            ;;
+        dnf)
+            dnf install -y "${missing[@]}"
+            ;;
+        *)
+            log_error "Unknown package manager. Please install manually: ${missing[*]}"
+            exit 1
+            ;;
+    esac
+
+    log_success "Dependencies installed"
+}
+
+setup_ufw() {
+    if ! ufw status &> /dev/null; then
+        log "Enabling UFW..."
+        ufw --force enable
+    fi
+
+    local status
+    status=$(ufw status | head -1)
+
+    if [[ "$status" == *"inactive"* ]]; then
+        log_warning "UFW is inactive. Enabling..."
+        ufw --force enable
+    fi
+
+    log_success "UFW is active"
+}
+
+install_script() {
+    if [[ ! -f "$SCRIPT_DIR/cf-firewall.sh" ]]; then
+        log_error "cf-firewall.sh not found in $SCRIPT_DIR"
+        exit 1
+    fi
+
+    cp "$SCRIPT_DIR/cf-firewall.sh" "$INSTALL_PATH"
+    chmod +x "$INSTALL_PATH"
+
+    log_success "Script installed to $INSTALL_PATH"
+}
+
+setup_cron() {
+    local cron_cmd="$CRON_SCHEDULE $INSTALL_PATH >> /var/log/cf-firewall.log 2>&1"
+    local cron_marker="cf-firewall"
+
+    # Remove existing cf-firewall cron entries
+    crontab -l 2>/dev/null | grep -v "$cron_marker" | crontab - 2>/dev/null || true
+
+    # Add new cron entry
+    (crontab -l 2>/dev/null || true; echo "$cron_cmd # $cron_marker") | crontab -
+
+    log_success "Cron job configured: Every Sunday at 3:00 AM"
+    log "  Schedule: $CRON_SCHEDULE"
+}
+
+run_initial_setup() {
+    log ""
+    log "Running initial firewall configuration..."
+    log "=========================================="
+
+    if "$INSTALL_PATH"; then
+        log_success "Initial setup completed"
+    else
+        log_error "Initial setup failed"
+        exit 1
+    fi
+}
+
+show_status() {
+    log ""
+    log "=========================================="
+    log "  Installation Complete"
+    log "=========================================="
+    log ""
+    log "Script location: $INSTALL_PATH"
+    log "Log file: /var/log/cf-firewall.log"
+    log "Backup directory: /var/backup/ufw/"
+    log ""
+    log "Cron schedule: Every Sunday at 3:00 AM"
+    log ""
+    log "Commands:"
+    log "  Manual update:  sudo cf-firewall.sh"
+    log "  Dry run:        sudo cf-firewall.sh --dry-run"
+    log "  View logs:      tail -f /var/log/cf-firewall.log"
+    log "  View cron:      crontab -l"
+    log "  UFW status:     sudo ufw status numbered"
+    log ""
+}
+
+main() {
+    log ""
+    log "=========================================="
+    log "  Cloudflare Firewall Installer"
+    log "=========================================="
+    log ""
+
+    check_root
+    install_dependencies
+    setup_ufw
+    install_script
+    setup_cron
+    run_initial_setup
+    show_status
+}
+
+main "$@"
