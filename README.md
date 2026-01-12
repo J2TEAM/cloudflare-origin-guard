@@ -56,10 +56,19 @@ sudo ./install.sh
 
 The installer will:
 1. Install dependencies (`curl`, `jq`, `ufw`)
-2. Enable UFW if not active
-3. Fetch Cloudflare IP ranges
-4. Create firewall rules for ports 80 and 443
-5. Set up weekly cron job (Sunday 3:00 AM)
+2. **Auto-detect and allow SSH** to prevent lockout
+3. Enable UFW if not active
+4. Fetch Cloudflare IP ranges
+5. Create firewall rules for ports 80 and 443
+6. Set up weekly cron job (Sunday 3:00 AM)
+
+### Custom SSH Port
+
+The script auto-detects your SSH port. If you use a non-standard port and auto-detection fails, override it:
+
+```bash
+SSH_PORT=2222 sudo ./install.sh
+```
 
 ## Usage
 

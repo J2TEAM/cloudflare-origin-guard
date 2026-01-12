@@ -69,13 +69,34 @@ check_dependencies() {
 }
 
 fetch_cloudflare_ips() {
-    log "Fetching Cloudflare IP ranges from API..."
+    # Log to stderr so it doesn't mix with the returned JSON
+    log "Fetching Cloudflare IP ranges from API..." >&2
 
     local response
-    response=$(curl -s --fail --max-time 30 "$CF_API_URL")
+    local http_code
+    local tmp_file
+    tmp_file=$(mktemp)
+
+    http_code=$(curl -s -w "%{http_code}" -o "$tmp_file" --max-time 30 \
+        -H "User-Agent: cloudflare-origin-guard/1.0" \
+        "$CF_API_URL")
+    response=$(cat "$tmp_file")
+    rm -f "$tmp_file"
+
+    if [[ "$http_code" != "200" ]]; then
+        log_error "Failed to fetch Cloudflare IPs - HTTP $http_code"
+        exit 1
+    fi
 
     if [[ -z "$response" ]]; then
         log_error "Failed to fetch Cloudflare IPs - empty response"
+        exit 1
+    fi
+
+    # Validate JSON before parsing
+    if ! echo "$response" | jq -e . > /dev/null 2>&1; then
+        log_error "Invalid JSON response from API"
+        log_error "Response: ${response:0:200}"
         exit 1
     fi
 
@@ -104,6 +125,35 @@ backup_ufw_rules() {
 
     # Keep only last 10 backups
     ls -t "$BACKUP_DIR"/ufw-backup-*.rules 2>/dev/null | tail -n +11 | xargs -r rm -f
+}
+
+remove_open_http_rules() {
+    log "Checking for open HTTP/HTTPS rules..."
+
+    # Find rules that allow 80 or 443 from Anywhere (without cloudflare comment)
+    # Format: [ 2] 80                         ALLOW IN    Anywhere
+    local rules
+    rules=$(ufw status numbered 2>/dev/null | grep -E '^\[\s*[0-9]+\]\s+(80|443)\s+ALLOW' | grep -i 'Anywhere' | grep -v "$CF_COMMENT" | grep -oP '^\[\s*\K[0-9]+' | sort -rn || true)
+
+    if [[ -z "$rules" ]]; then
+        log "No open HTTP/HTTPS rules found"
+        return
+    fi
+
+    local count
+    count=$(echo "$rules" | wc -w)
+    log_warning "Found $count open HTTP/HTTPS rules (allowing from Anywhere)"
+
+    if [[ "$DRY_RUN" == true ]]; then
+        log "[DRY-RUN] Would remove $count open rules"
+        return
+    fi
+
+    for rule_num in $rules; do
+        yes | ufw delete "$rule_num" > /dev/null 2>&1 || true
+    done
+
+    log_success "Removed $count open HTTP/HTTPS rules"
 }
 
 remove_old_cf_rules() {
@@ -163,7 +213,7 @@ add_cf_rules() {
     for cidr in $ipv4_cidrs; do
         for port in "${PORTS[@]}"; do
             if ufw allow from "$cidr" to any port "$port" proto tcp comment "$CF_COMMENT" > /dev/null 2>&1; then
-                ((added++))
+                added=$((added + 1))
             fi
         done
     done
@@ -172,7 +222,7 @@ add_cf_rules() {
     for cidr in $ipv6_cidrs; do
         for port in "${PORTS[@]}"; do
             if ufw allow from "$cidr" to any port "$port" proto tcp comment "$CF_COMMENT" > /dev/null 2>&1; then
-                ((added++))
+                added=$((added + 1))
             fi
         done
     done
@@ -216,6 +266,7 @@ main() {
     response=$(fetch_cloudflare_ips)
 
     backup_ufw_rules
+    remove_open_http_rules
     remove_old_cf_rules
     add_cf_rules "$response"
 

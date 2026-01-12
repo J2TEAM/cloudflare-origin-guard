@@ -21,6 +21,38 @@ log_success() { log "${GREEN}[OK]${NC} $1"; }
 log_error() { log "${RED}[ERROR]${NC} $1"; }
 log_warning() { log "${YELLOW}[WARNING]${NC} $1"; }
 
+detect_ssh_port() {
+    local port=""
+
+    # Method 1: Check current SSH connection (most reliable for remote sessions)
+    if [[ -n "${SSH_CONNECTION:-}" ]]; then
+        port=$(echo "$SSH_CONNECTION" | awk '{print $4}')
+        if [[ -n "$port" ]]; then
+            echo "$port"
+            return
+        fi
+    fi
+
+    # Method 2: Parse sshd_config for explicit Port setting
+    local config_port
+    config_port=$(grep -E '^\s*Port\s+' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' | head -1)
+    if [[ -n "$config_port" ]]; then
+        echo "$config_port"
+        return
+    fi
+
+    # Method 3: Check listening ports via ss (no sudo needed for -tln)
+    for check_port in 22 2222; do
+        if ss -tln 2>/dev/null | grep -qE ":${check_port}\s"; then
+            echo "$check_port"
+            return
+        fi
+    done
+
+    # Fallback to default
+    echo "22"
+}
+
 check_root() {
     if [[ $EUID -ne 0 ]]; then
         log_error "This script must be run as root"
@@ -84,6 +116,14 @@ install_dependencies() {
 }
 
 setup_ufw() {
+    # Allow override via environment, otherwise auto-detect
+    local ssh_port="${SSH_PORT:-$(detect_ssh_port)}"
+
+    # CRITICAL: Allow SSH before enabling UFW to prevent lockout
+    log "Detected SSH port: $ssh_port"
+    log "Allowing SSH on port $ssh_port..."
+    ufw allow "$ssh_port/tcp" comment "SSH access" > /dev/null 2>&1
+
     if ! ufw status &> /dev/null; then
         log "Enabling UFW..."
         ufw --force enable
@@ -98,6 +138,7 @@ setup_ufw() {
     fi
 
     log_success "UFW is active"
+    log_success "SSH access preserved on port $ssh_port"
 }
 
 install_script() {

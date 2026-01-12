@@ -56,10 +56,19 @@ sudo ./install.sh
 
 Script cài đặt sẽ:
 1. Cài dependencies (`curl`, `jq`, `ufw`)
-2. Bật UFW nếu chưa active
-3. Fetch dải IP từ Cloudflare
-4. Tạo rules firewall cho ports 80 và 443
-5. Cài cron job chạy hàng tuần (Chủ Nhật 3:00 AM)
+2. **Tự động phát hiện và cho phép SSH** để tránh bị khóa
+3. Bật UFW nếu chưa active
+4. Fetch dải IP từ Cloudflare
+5. Tạo rules firewall cho ports 80 và 443
+6. Cài cron job chạy hàng tuần (Chủ Nhật 3:00 AM)
+
+### SSH Port tùy chỉnh
+
+Script tự động phát hiện port SSH. Nếu bạn dùng port khác và auto-detect không hoạt động, ghi đè bằng:
+
+```bash
+SSH_PORT=2222 sudo ./install.sh
+```
 
 ## Sử dụng
 
